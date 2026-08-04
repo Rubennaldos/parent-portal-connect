@@ -440,6 +440,19 @@ export function RechargeModal({
 
     const isDebtOrLunchFlow = requestType === 'debt_payment' || requestType === 'lunch_payment';
 
+    // Muralla FASE 1: pasarela / materialización asumen un solo alumno por cobro.
+    // Si llega un pago combinado multi-hijo, cortar aquí (no llamar Izipay ni RPC).
+    if (isCombinedPayment && isDebtOrLunchFlow) {
+      toast({
+        title: 'Pagá cada hijo por separado',
+        description:
+          'Por seguridad, el cobro con tarjeta aún no admite varios hijos en un solo pago. Cerrá este modal y usá el botón "Pagar" de cada hijo.',
+        variant: 'destructive',
+        duration: 8000,
+      });
+      return;
+    }
+
     // Mostrar overlay ANTES de cualquier await — el padre ve respuesta inmediata
     setIsRedirecting(true);
 
