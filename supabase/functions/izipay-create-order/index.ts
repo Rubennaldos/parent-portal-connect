@@ -1,6 +1,7 @@
 // @ts-nocheck — archivo Deno (Edge Function de Supabase)
 /**
- * izipay-create-order — PENTÁGONO DE SEGURIDAD v2.6
+ * izipay-create-order — PENTÁGONO DE SEGURIDAD v2.7
+ * v2.7: FASE 3.3 — excedente de recarga → alumno primario (política A).
  * v2.6: FASE 3.1.3 — trazabilidad en respuesta (debt_student_ids, is_combined).
  * v2.5: FASE 3.1.2 — candado SESSION_ACTIVE y limpieza stale para 1..N alumnos.
  * v2.4: FASE 3.1.1 — combined_student_ids opcional; suma deuda multi-hijo
@@ -14,6 +15,7 @@ import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import { corsHeaders as cors } from "../_shared/cors.ts";
 import { resolveDebtStudentScope } from "../_shared/resolveDebtStudentScope.ts";
 import { guardActiveGatewaySessionsForStudents } from "../_shared/guardActiveGatewaySessions.ts";
+import { resolveRechargeSurplusTarget } from "../_shared/resolveRechargeSurplusTarget.ts";
 
 const IZIPAY_API_URL = "https://api.micuentaweb.pe";
 
@@ -243,6 +245,24 @@ async function handleRequest(req: Request, TAG: string): Promise<Response> {
     maxAllowed,
   ));
 
+  // ── FASE 3.3 — Destino del excedente (política A: primary) ────────────────
+  // Autoridad server-side: siempre el studentId primario. Sin reparto.
+  const surplusTarget = resolveRechargeSurplusTarget({
+    primaryStudentId: studentId,
+    debtStudentIds,
+    surplusAmount: sanitizedRecharge,
+  });
+
+  if (!surplusTarget.ok) {
+    return json({
+      success: false,
+      error: surplusTarget.error,
+      error_code: surplusTarget.error_code,
+    }, surplusTarget.status);
+  }
+
+  const rechargeTargetStudentId = surplusTarget.targetStudentId;
+
   const serverAmount = Math.round((debtAmount + sanitizedRecharge) * 100) / 100;
 
   if (serverAmount <= 0) {
@@ -360,12 +380,13 @@ async function handleRequest(req: Request, TAG: string): Promise<Response> {
   }
 
   // ── 10. Registrar en payment_transactions ────────────────────────────────
+  // FASE 3.3: student_id = destino del crédito (primario). El webhook acredita aquí.
   const { error: upsertErr } = await supabase
     .from("payment_transactions")
     .upsert({
       id:              normalizedOrderId,
       user_id:         callerUserId,
-      student_id:      studentId,
+      student_id:      rechargeTargetStudentId,
       amount:          serverAmount,
       currency:        currency,
       payment_gateway: "izipay",
@@ -382,12 +403,14 @@ async function handleRequest(req: Request, TAG: string): Promise<Response> {
   const appBaseUrl = (Deno.env.get("APP_BASE_URL") ?? "https://parent-portal-connect.vercel.app").replace(/\/$/, "");
   const paymentUrl = `${appBaseUrl}/izipay-frame.html?token=${encodeURIComponent(formToken)}&key=${encodeURIComponent(publicKeyForKr)}`;
 
-  // FASE 3.1.3 — log operativo mínimo (sin secretos ni tokens)
+  // FASE 3.1.3 / 3.3 — log operativo mínimo (sin secretos ni tokens)
   console.log(
     `${TAG} ÉXITO → orderId=${normalizedOrderId}` +
       `, serverAmount=${serverAmount}` +
       `, debtAmount=${debtAmount}` +
       `, recharge=${sanitizedRecharge}` +
+      `, rechargeTarget=${rechargeTargetStudentId}` +
+      `, rechargePolicy=${surplusTarget.policy}` +
       `, txFound=${txFoundCount}` +
       `, students=${debtStudentIds.length}` +
       `, combined=${debtScope.isCombined}` +
@@ -395,19 +418,22 @@ async function handleRequest(req: Request, TAG: string): Promise<Response> {
   );
 
   return json({
-    success:           true,
-    formToken:         formToken,
-    paymentUrl:        paymentUrl,
-    orderId:           normalizedOrderId,
-    publicKey:         publicKeyForKr,
-    server_amount:     serverAmount,
-    debt_amount:       debtAmount,
-    recharge_amount:   sanitizedRecharge,
-    tx_found:          txFoundCount,
+    success:                    true,
+    formToken:                  formToken,
+    paymentUrl:                 paymentUrl,
+    orderId:                    normalizedOrderId,
+    publicKey:                  publicKeyForKr,
+    server_amount:              serverAmount,
+    debt_amount:                debtAmount,
+    recharge_amount:            sanitizedRecharge,
+    tx_found:                   txFoundCount,
     // FASE 3.1.3 — trazabilidad del alcance usado para el monto (Regla 1)
-    debt_student_ids:  debtStudentIds,
-    is_combined:       debtScope.isCombined,
-    debt_school_id:    debtScope.schoolId,
+    debt_student_ids:           debtStudentIds,
+    is_combined:                debtScope.isCombined,
+    debt_school_id:             debtScope.schoolId,
+    // FASE 3.3 — destino explícito del excedente (política A)
+    recharge_target_student_id: rechargeTargetStudentId,
+    recharge_surplus_policy:    surplusTarget.policy,
   });
 } // fin handleRequest
 
