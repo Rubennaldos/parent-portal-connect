@@ -146,19 +146,23 @@ Dividido en micro-pasos. **Solo se ejecuta uno a la vez.**
 
 ---
 
-### F3.2 — Webhook: cerrar deudas de todos los hijos
+### F3.2 — Webhook: cerrar deudas de todos los hijos (ESTA SUBFASE)
 
 **Qué:**
-- En `izipay-webhook`, al aplicar crédito:
-  - Marcar `payment_status='paid'` para **todos** los `debt_tx_ids` de la sesión, sin filtrar por un solo `student_id`.
-  - Mantener trazabilidad en `logs_pasarela` (Regla 5).
+- En `izipay-webhook`, al cerrar deudas tras pago aprobado:
+  - Marcar `payment_status='paid'` para **todos** los `debt_tx_ids` de la sesión
+  - **Sin** filtrar por un solo `student_id` (ese filtro dejaba deudas del 2º hijo abiertas)
+- Helper en `_shared/` (misma lógica, un solo lugar).
+- HMAC, orden de validación y `logs_pasarela` **intactos** (Reglas 2 y 5).
+- `apply_gateway_credit` sin cambios (excedente/saldo = F3.3).
 
-**Qué NO se hace:**
-- No se cambia el HMAC ni el orden de validación (Regla 2).
-- No se toca `apply_gateway_credit` fuera de lo mínimo necesario.
+**Qué NO se hace en F3.2:**
+- No redefine política de `recharge_surplus` / a qué hijo va el crédito (F3.3).
+- No re-habilita “Pagar todo” en UI (F3.4).
+- No toca HMAC ni el orden LOG-THEN-COMMIT.
 
-**Riesgo:** alto.  
-**Prueba:** simular pago exitoso y verificar cierre de deuda en ambos hijos.
+**Riesgo:** alto (dinero real / deudas mal cerradas). Mitigado: solo cierra IDs ya congelados en `payment_sessions.debt_tx_ids`.  
+**Prueba:** sesión con `debt_tx_ids` de 2 hijos → tras webhook ambas quedan `paid`.
 
 ---
 
