@@ -453,12 +453,6 @@ export const PaymentsTab = ({
   ])];
   const isMultiSchool = uniqueSchoolIds.length > 1;
 
-  // FASE 1 — Muralla: Izipay / cobro conjunto solo soporta UN alumno por sesión.
-  // Si hay deuda pagable en 2+ hijos, "Pagar todo" cobraria mal o fallaria
-  // (LUNCH_NOT_FOUND / monto incompleto). student_payable viene de la DB (Regla 11.A).
-  const payableDebtStudentCount = debts.filter((d) => d.student_payable > 0.005).length;
-  const isMultiStudentDebtPay = payableDebtStudentCount >= 2;
-
   // ── Datos para pago combinado ──
   // Solo bloqueamos el pago combinado si TODAS las transacciones de TODOS los hijos
   // ya están cubiertas por vouchers pendientes (no basta con que alguna lo esté)
@@ -475,10 +469,20 @@ export const PaymentsTab = ({
     const allBreakdownItems: { description: string; amount: number }[] = [];
     const allStudentIds: string[] = [];
     const allStudentNames: string[] = [];
+    // FASE 3.4 — deudas agrupadas por alumno (materialización + combined_student_ids)
+    const itemsByStudent: {
+      studentId: string;
+      studentName: string;
+      lunchOrderIds: string[];
+      paidTransactionIds: string[];
+    }[] = [];
 
     for (const debt of debts) {
       allStudentIds.push(debt.student_id);
       allStudentNames.push(debt.student_name);
+
+      const studentLunchIds: string[] = [];
+      const studentTxIds: string[] = [];
 
       for (const tx of debt.pending_transactions) {
         // Excluir transacciones cubiertas por voucher pendiente (en revisión)
@@ -487,13 +491,24 @@ export const PaymentsTab = ({
         const isSyntheticId = tx.id.startsWith('kiosk_balance_') || tx.id.startsWith('lunch_');
         if (!isSyntheticId) {
           allTransactionIds.push(tx.id);
+          studentTxIds.push(tx.id);
         }
         if (tx.metadata?.lunch_order_id) {
           allLunchOrderIds.push(tx.metadata.lunch_order_id);
+          studentLunchIds.push(tx.metadata.lunch_order_id);
         }
         allBreakdownItems.push({
           description: `${debt.student_name}: ${tx.description}`,
           amount: tx.amount,
+        });
+      }
+
+      if (studentTxIds.length > 0 || studentLunchIds.length > 0) {
+        itemsByStudent.push({
+          studentId: debt.student_id,
+          studentName: debt.student_name,
+          lunchOrderIds: studentLunchIds,
+          paidTransactionIds: studentTxIds,
         });
       }
     }
@@ -511,6 +526,16 @@ export const PaymentsTab = ({
       ? mergedNames.join(' y ')
       : mergedNames.slice(0, -1).join(', ') + ' y ' + mergedNames[mergedNames.length - 1];
 
+    // Primario F3.3: primer hijo con deuda en el cobro (excedente va aquí)
+    const primaryStudentId = itemsByStudent[0]?.studentId
+      || debts[0]?.student_id
+      || rechargeItems[0]?.student_id
+      || '';
+    const primaryStudentName = itemsByStudent[0]?.studentName
+      || debts[0]?.student_name
+      || rechargeItems[0]?.student_name
+      || '';
+
     return {
       allTransactionIds,
       allLunchOrderIds,
@@ -522,6 +547,9 @@ export const PaymentsTab = ({
         })),
       ],
       allStudentIds,
+      itemsByStudent,
+      primaryStudentId,
+      primaryStudentName,
       combinedNames,
       totalAmount: totalPayable + rechargeTotal, // Deudas + recargas de carrito
       debtAmount: totalPayable,
@@ -538,17 +566,6 @@ export const PaymentsTab = ({
         description: 'No puedes combinar pagos de sedes distintas. Por favor, selecciona y paga las deudas de cada sede por separado, ya que tienen números de cuenta diferentes.',
         variant: 'destructive',
         duration: 7000,
-      });
-      return;
-    }
-    // Muralla FASE 1: no abrir cobro conjunto multi-hijo (pasarela = 1 alumno).
-    if (isMultiStudentDebtPay) {
-      toast({
-        title: 'Pagá cada hijo por separado',
-        description:
-          'Por seguridad, el cobro con tarjeta aún no admite varios hijos en un solo pago. Usá el botón "Pagar" de cada hijo.',
-        variant: 'destructive',
-        duration: 8000,
       });
       return;
     }
@@ -863,22 +880,14 @@ export const PaymentsTab = ({
                   </p>
                 </div>
               </div>
-            ) : isMultiStudentDebtPay ? (
-              <div className="flex items-start gap-2.5 bg-amber-50 rounded-xl px-3 py-2.5 border border-amber-200">
-                <AlertCircle className="w-4 h-4 text-amber-500 mt-0.5 shrink-0" />
-                <div>
-                  <p className="text-xs font-bold text-amber-800">Pagá cada hijo por separado</p>
-                  <p className="text-xs text-amber-700 mt-0.5 leading-relaxed">
-                    El cobro con tarjeta procesa <strong>un hijo a la vez</strong>. Usá el botón <strong>"Pagar"</strong> de cada hijo.
-                  </p>
-                </div>
-              </div>
             ) : debts.length >= 2 ? (
               <div className="flex items-start gap-2.5 bg-emerald-50 rounded-xl px-3 py-2.5 border border-emerald-200">
                 <Users className="w-4 h-4 text-emerald-500 mt-0.5 shrink-0" />
                 <div className="flex-1">
                   <p className="text-xs font-bold text-emerald-800">Todos en la misma sede</p>
-                  <p className="text-xs text-emerald-700 mt-0.5">Puedes enviar un solo comprobante para todos tus hijos.</p>
+                  <p className="text-xs text-emerald-700 mt-0.5">
+                    Podés pagar las deudas de todos juntos con tarjeta. El excedente de recarga se acredita al primer hijo del cobro.
+                  </p>
                 </div>
                 {!hasCombinedPendingVoucher ? (
                   <button
@@ -990,8 +999,8 @@ export const PaymentsTab = ({
           </p>
         </div>
 
-        {/* Botón pagar todo: solo si hay algo pagable, misma sede y UN solo hijo con deuda */}
-        {!isMultiSchool && !isMultiStudentDebtPay && !hasCombinedPendingVoucher && checkoutTotal > 0 && (
+        {/* Botón pagar todo: misma sede, algo pagable, sin todo en revisión */}
+        {!isMultiSchool && !hasCombinedPendingVoucher && checkoutTotal > 0 && (
           <button
             onClick={handleCombinedPay}
             className="shrink-0 flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-gradient-to-br from-emerald-500 to-teal-600 text-white text-sm font-bold shadow-md active:scale-95 transition-all"
@@ -999,13 +1008,6 @@ export const PaymentsTab = ({
             <Receipt className="h-4 w-4" />
             Pagar todo
           </button>
-        )}
-        {isMultiStudentDebtPay && checkoutTotal > 0 && (
-          <div className="shrink-0 max-w-[9.5rem] text-right">
-            <p className="text-[10px] font-semibold text-amber-700 leading-snug">
-              Pagá cada hijo por separado
-            </p>
-          </div>
         )}
         {hasCombinedPendingVoucher && checkoutTotal === 0 && (
           <div className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-blue-50 border border-blue-200">
@@ -1494,7 +1496,7 @@ export const PaymentsTab = ({
           ? ` + recarga S/ ${combined.rechargeAmount.toFixed(2)}`
           : '';
         const requestType = combined.hasDebtItems ? 'debt_payment' : 'recharge';
-        const modalStudentId = debts[0]?.student_id || combined.rechargeItems[0]?.student_id || '';
+        const modalStudentId = combined.primaryStudentId;
         return (
           <RechargeModal
             isOpen={showPaymentModal}
@@ -1532,6 +1534,7 @@ export const PaymentsTab = ({
             paidTransactionIds={combined.allTransactionIds}
             breakdownItems={combined.allBreakdownItems}
             combinedStudentIds={combined.allStudentIds}
+            combinedDebtItems={combined.itemsByStudent}
             rechargeCartAmount={combined.rechargeAmount}
             invoiceType={invoiceType}
             invoiceClientData={invoiceClientData}
