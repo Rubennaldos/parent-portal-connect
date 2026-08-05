@@ -110,10 +110,21 @@ Dividido en micro-pasos. **Solo se ejecuta uno a la vez.**
 **Riesgo:** alto (dinero real si alguien envía el campo). Mitigado: UI aún bloqueada.  
 **Prueba:** body con `combined_student_ids` de 2 hijos del mismo padre → `server_amount` = suma de ambas deudas.
 
-#### F3.1.2 — Guardias de sesión activa multi-alumno (PENDIENTE)
+#### F3.1.2 — Guardias de sesión activa multi-alumno (ESTA SUBFASE)
 
-- Extender `check_active_gateway_session` / limpieza a **todos** los `student_ids` del cobro.
-- No mezclar con 3.1.1.
+**Qué:**
+- Extender el candado de doble-pestaña a **todos** los `debtStudentIds` del alcance (1 o N).
+- Limpieza de sesiones IziPay stale (>90s) también con `.in(student_id, …)`.
+- Helper en `_shared/` (misma ventana de 90s que `check_active_gateway_session`).
+- Sin `combined_student_ids` → comportamiento idéntico al histórico (un solo alumno).
+
+**Qué NO se hace en 3.1.2:**
+- No cambia el cálculo de monto (eso es 3.1.1).
+- No toca webhook / HMAC / UI / `recharge_surplus`.
+- No crea RPC SQL nuevo (reutiliza la misma regla de 90s vía query directa).
+
+**Riesgo:** medio (bloqueo de pago legítimo si la query falla en falso positivo).  
+**Prueba:** sesión activa en hijo B → cobro combinado A+B debe devolver `SESSION_ACTIVE`.
 
 #### F3.1.3 — Respuesta / trazabilidad (PENDIENTE)
 
