@@ -126,10 +126,23 @@ Dividido en micro-pasos. **Solo se ejecuta uno a la vez.**
 **Riesgo:** medio (bloqueo de pago legítimo si la query falla en falso positivo).  
 **Prueba:** sesión activa en hijo B → cobro combinado A+B debe devolver `SESSION_ACTIVE`.
 
-#### F3.1.3 — Respuesta / trazabilidad (PENDIENTE)
+#### F3.1.3 — Respuesta / trazabilidad (ESTA SUBFASE)
 
-- Devolver en la respuesta los `student_ids` validados usados para el monto.
-- Logs operativos mínimos (sin secretos).
+**Qué:**
+- En la respuesta exitosa de `izipay-create-order` devolver:
+  - `debt_student_ids` — alumnos validados usados para sumar deuda
+  - `is_combined` — si el cobro usó 2+ alumnos
+  - `debt_school_id` — sede validada del alcance
+- Log operativo mínimo al éxito (orderId, monto, count alumnos, combined) — **sin secretos**.
+
+**Qué NO se hace en 3.1.3:**
+- No cambia cálculo de monto ni ownership (3.1.1).
+- No cambia candado de sesión (3.1.2).
+- No toca webhook / HMAC / UI / `recharge_surplus`.
+- No escribe columnas nuevas en DB (eso es F3.2 / F2.2 al persistir sesión).
+
+**Riesgo:** bajo (solo JSON de respuesta + log).  
+**Prueba:** single → `is_combined=false` y 1 id; multi → `is_combined=true` y N ids.
 
 ---
 
