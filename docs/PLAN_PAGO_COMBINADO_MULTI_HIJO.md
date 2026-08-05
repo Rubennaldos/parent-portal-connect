@@ -166,17 +166,30 @@ Dividido en micro-pasos. **Solo se ejecuta uno a la vez.**
 
 ---
 
-### F3.3 — Definir destino del excedente de recarga
+### F3.3 — Destino del excedente de recarga (ESTA SUBFASE)
 
-**Problema:** hoy `payment_sessions` tiene un solo `student_id`; el excedente va a ese alumno.
+**Problema:** en cobro multi-hijo, `apply_gateway_credit` acredita a un solo `student_id`.
 
-**Opciones (a decidir con el dueño):**
-- **A)** Excedente solo al primer hijo (comportamiento actual, explícito)
-- **B)** Reparto proporcional entre hijos (más complejo, más riesgo)
-- **C)** No permitir excedente en pago multi-hijo (solo deuda)
+**DECISIÓN (política A — sin optimismo, sin reparto):**
+- El `recharge_surplus` se acredita **solo al alumno principal** (`studentId` del body).
+- Ese alumno debe pertenecer al alcance validado (`debt_student_ids` o ser el único).
+- **Prohibido** que el frontend envíe un “target” distinto: la autoridad es server-side.
+- No hay reparto proporcional (opción B descartada por riesgo).
+- No se bloquea el excedente en multi (opción C): se permite, pero va al primario y se declara en la respuesta.
 
-**Recomendación inicial:** **A** o **C** para reducir superficie de error.  
-**Prueba:** escenario con recarga + deudas de 2 hijos.
+**Qué hace el código:**
+- Helper `resolveRechargeSurplusTarget` (política `primary`).
+- `payment_transactions.student_id` = target primario (como hoy, pero explícito).
+- Respuesta: `recharge_target_student_id` + `recharge_surplus_policy: "primary"`.
+- Log operativo incluye el target (sin secretos).
+
+**Qué NO se hace:**
+- No toca HMAC / webhook / cierre de deudas (F3.2).
+- No re-habilita UI (F3.4).
+- No inventa reparto entre hijos.
+
+**Riesgo:** medio (padre puede no esperar que el excedente vaya al primer hijo). Mitigado: campo explícito en respuesta para que F3.4 lo muestre.  
+**Prueba:** multi + surplus → crédito al `studentId` primario; single sin cambio.
 
 ---
 
