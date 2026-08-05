@@ -1,6 +1,7 @@
 // @ts-nocheck — archivo Deno (Edge Function de Supabase)
 /**
- * izipay-create-order — PENTÁGONO DE SEGURIDAD v2.4
+ * izipay-create-order — PENTÁGONO DE SEGURIDAD v2.5
+ * v2.5: FASE 3.1.2 — candado SESSION_ACTIVE y limpieza stale para 1..N alumnos.
  * v2.4: FASE 3.1.1 — combined_student_ids opcional; suma deuda multi-hijo
  *       solo tras ownership + misma sede (Regla 1). Sin webhook/HMAC.
  * v2.3: Logs de debug eliminados (PCI DSS hygiene). Solo logs operativos.
@@ -11,6 +12,7 @@ import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import { corsHeaders as cors } from "../_shared/cors.ts";
 import { resolveDebtStudentScope } from "../_shared/resolveDebtStudentScope.ts";
+import { guardActiveGatewaySessionsForStudents } from "../_shared/guardActiveGatewaySessions.ts";
 
 const IZIPAY_API_URL = "https://api.micuentaweb.pe";
 
@@ -163,48 +165,27 @@ async function handleRequest(req: Request, TAG: string): Promise<Response> {
 
   const debtStudentIds = debtScope.studentIds;
 
-  // ── 5b. Limpiar sesiones expiradas y verificar sesión activa ─────────────
-  // Prevención del ataque "doble pestaña": si ya existe una sesión IziPay
-  // activa (pending/processing) para este alumno, rechazamos la solicitud.
-  // Primero expiramos sesiones fantasma para liberar el candado.
-  // .catch() no funciona en PostgrestFilterBuilder — usar try/catch estándar
-  try { await supabase.rpc("expire_stale_gateway_sessions"); } catch (_) { /* no crítico */ }
+  // ── 5b/5c. FASE 3.1.2 — Candado de sesión activa para 1 o N alumnos ──────
+  // Misma ventana de 90s que check_active_gateway_session; ahora cubre
+  // todos los debtStudentIds (en single-alumno el alcance es 1 → idéntico).
+  const sessionGuard = await guardActiveGatewaySessionsForStudents({
+    supabase,
+    studentIds: debtStudentIds,
+    gateway: "izipay",
+  });
 
-  const { data: activeSession } = await supabase
-    .rpc("check_active_gateway_session", {
-      p_student_id: studentId,
-      p_gateway:    "izipay",
-    });
-
-  if (activeSession && activeSession.length > 0) {
-    const sess = activeSession[0];
-    // Guard window = 90 s desde created_at (independiente de expires_at)
-    const guardExpiresAt    = new Date(sess.created_at).getTime() + 90_000;
-    const expiresInSeconds  = Math.max(5, Math.ceil((guardExpiresAt - Date.now()) / 1_000));
+  if (!sessionGuard.ok) {
     return json({
-      success:            false,
-      error_code:         "SESSION_ACTIVE",
-      error:              `Ya hay un pago en proceso para este alumno. Espera ${expiresInSeconds} segundos o usa "Verificar pago".`,
-      expires_in_seconds: expiresInSeconds,
-      active_session_id:  sess.session_id,
-    }, 409);
-  }
-
-  // ── 5c. Limpiar sesiones pendientes antiguas del mismo alumno ──────────────
-  // La constraint UNIQUE idx_ps_student_one_active_izipay bloquea el INSERT
-  // del frontend si existe una sesión pending/processing de más de 90s.
-  // La limpiamos aquí ANTES de devolver el token al cliente.
-  // Usamos status (TEXT) para evitar problemas de tipo con gateway_status (ENUM).
-  try {
-    await supabase
-      .from("payment_sessions")
-      .update({ gateway_status: "expired", status: "expired" })
-      .eq("student_id", studentId)
-      .eq("gateway_name", "izipay")
-      .not("status", "in", "(completed,failed,expired)")
-      .lt("created_at", new Date(Date.now() - 90_000).toISOString());
-  } catch (e) {
-    console.warn(`${TAG} No se pudieron limpiar sesiones antiguas (no crítico):`, (e as Error)?.message ?? e);
+      success: false,
+      error_code: sessionGuard.error_code,
+      error: sessionGuard.error,
+      ...(sessionGuard.expires_in_seconds != null
+        ? { expires_in_seconds: sessionGuard.expires_in_seconds }
+        : {}),
+      ...(sessionGuard.active_session_id
+        ? { active_session_id: sessionGuard.active_session_id }
+        : {}),
+    }, sessionGuard.status);
   }
 
   // ── 6. Config operativa ───────────────────────────────────────────────────
