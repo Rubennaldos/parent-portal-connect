@@ -1,6 +1,7 @@
 // @ts-nocheck — archivo Deno (Edge Function de Supabase)
 /**
- * izipay-create-order — PENTÁGONO DE SEGURIDAD v2.5
+ * izipay-create-order — PENTÁGONO DE SEGURIDAD v2.6
+ * v2.6: FASE 3.1.3 — trazabilidad en respuesta (debt_student_ids, is_combined).
  * v2.5: FASE 3.1.2 — candado SESSION_ACTIVE y limpieza stale para 1..N alumnos.
  * v2.4: FASE 3.1.1 — combined_student_ids opcional; suma deuda multi-hijo
  *       solo tras ownership + misma sede (Regla 1). Sin webhook/HMAC.
@@ -381,18 +382,32 @@ async function handleRequest(req: Request, TAG: string): Promise<Response> {
   const appBaseUrl = (Deno.env.get("APP_BASE_URL") ?? "https://parent-portal-connect.vercel.app").replace(/\/$/, "");
   const paymentUrl = `${appBaseUrl}/izipay-frame.html?token=${encodeURIComponent(formToken)}&key=${encodeURIComponent(publicKeyForKr)}`;
 
-  console.log(`${TAG} ÉXITO → orderId=${normalizedOrderId}, serverAmount=${serverAmount}, paymentUrl construida`);
+  // FASE 3.1.3 — log operativo mínimo (sin secretos ni tokens)
+  console.log(
+    `${TAG} ÉXITO → orderId=${normalizedOrderId}` +
+      `, serverAmount=${serverAmount}` +
+      `, debtAmount=${debtAmount}` +
+      `, recharge=${sanitizedRecharge}` +
+      `, txFound=${txFoundCount}` +
+      `, students=${debtStudentIds.length}` +
+      `, combined=${debtScope.isCombined}` +
+      `, school=${debtScope.schoolId}`,
+  );
 
   return json({
-    success:         true,
-    formToken:       formToken,
-    paymentUrl:      paymentUrl,
-    orderId:         normalizedOrderId,
-    publicKey:       publicKeyForKr,
-    server_amount:   serverAmount,
-    debt_amount:     debtAmount,
-    recharge_amount: sanitizedRecharge,
-    tx_found:        txFoundCount,
+    success:           true,
+    formToken:         formToken,
+    paymentUrl:        paymentUrl,
+    orderId:           normalizedOrderId,
+    publicKey:         publicKeyForKr,
+    server_amount:     serverAmount,
+    debt_amount:       debtAmount,
+    recharge_amount:   sanitizedRecharge,
+    tx_found:          txFoundCount,
+    // FASE 3.1.3 — trazabilidad del alcance usado para el monto (Regla 1)
+    debt_student_ids:  debtStudentIds,
+    is_combined:       debtScope.isCombined,
+    debt_school_id:    debtScope.schoolId,
   });
 } // fin handleRequest
 
