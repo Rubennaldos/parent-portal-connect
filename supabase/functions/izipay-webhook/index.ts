@@ -1,7 +1,10 @@
 // @ts-nocheck — archivo Deno (Edge Function de Supabase)
 /**
- * izipay-webhook — PENTÁGONO DE SEGURIDAD v2
+ * izipay-webhook — PENTÁGONO DE SEGURIDAD v2.1
  * ─────────────────────────────────────────────────────────────────
+ * v2.1 FASE 3.2: cierre de debt_tx_ids multi-alumno (sin filtro student_id).
+ *   HMAC / timingSafeEqual / logs_pasarela / apply_gateway_credit intactos.
+ *
  * REGLA 2 (CONFIANZA CRIPTOGRÁFICA):
  *   HMAC-SHA256 + timingSafeEqual se valida ANTES de crear el cliente
  *   Supabase y ANTES de cualquier acceso a la base de datos.
@@ -39,6 +42,7 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import { corsHeaders as cors } from "../_shared/cors.ts";
+import { closeSessionDebtTransactions } from "../_shared/closeSessionDebtTransactions.ts";
 
 // ── Helpers criptográficos ─────────────────────────────────────────────────────
 async function hmacSha256Hex(secret: string, message: string): Promise<string> {
@@ -516,32 +520,27 @@ serve(async (req) => {
     }
 
     // ── CIERRE CONTABLE DE DEUDAS SELECCIONADAS (debt_tx_ids) ─────────────────
-    // Si el pago IziPay fue exitoso, además de acreditar recarga debemos cerrar
-    // las compras pendientes incluidas en esta sesión para que no sigan visibles.
+    // FASE 3.2: la autoridad es payment_sessions.debt_tx_ids (pueden ser de
+    // varios hijos). No filtrar por un solo student_id — eso dejaba deudas
+    // del 2º hijo abiertas tras un cobro combinado.
+    // HMAC / logs_pasarela / apply_gateway_credit no se tocan aquí.
     if (sessionDebtTxIds.length > 0) {
-      const { data: clearedDebts, error: clearDebtErr } = await supabase
-        .from("transactions")
-        .update({
-          payment_status: "paid",
-          payment_method: paymentMethod ?? "card",
-        })
-        .in("id", sessionDebtTxIds)
-        .eq("student_id", txRecord.student_id)
-        .eq("type", "purchase")
-        .eq("payment_status", "pending")
-        .neq("is_deleted", true)
-        .select("id");
+      const closeResult = await closeSessionDebtTransactions({
+        supabase,
+        debtTxIds: sessionDebtTxIds,
+        paymentMethod: paymentMethod ?? "card",
+      });
 
-      if (clearDebtErr) {
+      if (closeResult.error) {
         console.error(
           "[izipay-webhook] No se pudieron cerrar debt_tx_ids tras pago exitoso:",
-          clearDebtErr.message,
+          closeResult.error,
           "orderId:", orderId,
           "debt_tx_ids:", JSON.stringify(sessionDebtTxIds),
         );
       } else {
         console.log(
-          `[izipay-webhook] Deudas cerradas por IziPay: ${clearedDebts?.length ?? 0}/${sessionDebtTxIds.length} orderId=${orderId}`,
+          `[izipay-webhook] Deudas cerradas por IziPay: ${closeResult.clearedCount}/${closeResult.requestedCount} orderId=${orderId}`,
         );
       }
     } else {
