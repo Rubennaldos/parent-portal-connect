@@ -1,6 +1,8 @@
 // @ts-nocheck — archivo Deno (Edge Function de Supabase)
 /**
- * izipay-create-order — PENTÁGONO DE SEGURIDAD v2.3
+ * izipay-create-order — PENTÁGONO DE SEGURIDAD v2.4
+ * v2.4: FASE 3.1.1 — combined_student_ids opcional; suma deuda multi-hijo
+ *       solo tras ownership + misma sede (Regla 1). Sin webhook/HMAC.
  * v2.3: Logs de debug eliminados (PCI DSS hygiene). Solo logs operativos.
  * v2.2: Auth via supabase.auth.getUser() + .neq('is_deleted', true) NULL-safe.
  */
@@ -8,6 +10,7 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import { corsHeaders as cors } from "../_shared/cors.ts";
+import { resolveDebtStudentScope } from "../_shared/resolveDebtStudentScope.ts";
 
 const IZIPAY_API_URL = "https://api.micuentaweb.pe";
 
@@ -73,12 +76,14 @@ async function handleRequest(req: Request, TAG: string): Promise<Response> {
   }
 
   let body: {
-    studentId?:        string;
-    orderId?:          string;
-    paid_tx_ids?:      string[];
-    recharge_surplus?: number;
-    request_type?:     "recharge" | "debt_payment" | "lunch_payment";
-    currency?:         string;
+    studentId?:             string;
+    orderId?:               string;
+    paid_tx_ids?:           string[];
+    recharge_surplus?:      number;
+    request_type?:          "recharge" | "debt_payment" | "lunch_payment";
+    currency?:              string;
+    /** FASE 3.1.1 — opcional: IDs de varios hijos del mismo padre (misma sede). */
+    combined_student_ids?:  string[];
   };
   try {
     body = rawText ? JSON.parse(rawText) : {};
@@ -89,10 +94,11 @@ async function handleRequest(req: Request, TAG: string): Promise<Response> {
   const {
     studentId,
     orderId,
-    paid_tx_ids      = [],
-    recharge_surplus = 0,
-    request_type     = "recharge",
-    currency         = "PEN",
+    paid_tx_ids           = [],
+    recharge_surplus      = 0,
+    request_type          = "recharge",
+    currency              = "PEN",
+    combined_student_ids,
   } = body ?? {};
 
   const normalizedRequestType = (
@@ -135,6 +141,27 @@ async function handleRequest(req: Request, TAG: string): Promise<Response> {
   if (!student) {
     return json({ success: false, error: `Alumno '${studentId}' no pertenece al padre autenticado (userId: ${callerUserId})` }, 403);
   }
+
+  // ── 5a. FASE 3.1.1 — Alcance de alumnos para sumar deuda (Regla 1) ────────
+  // Sin combined_student_ids → solo studentId (idéntico al histórico).
+  // Con 2+ IDs → ownership + misma sede; el monto se suma con .in(student_id).
+  const debtScope = await resolveDebtStudentScope({
+    supabase,
+    callerUserId,
+    primaryStudentId: studentId,
+    primarySchoolId:  student.school_id,
+    combinedStudentIds: combined_student_ids,
+  });
+
+  if (!debtScope.ok) {
+    return json({
+      success: false,
+      error: debtScope.error,
+      error_code: debtScope.error_code,
+    }, debtScope.status);
+  }
+
+  const debtStudentIds = debtScope.studentIds;
 
   // ── 5b. Limpiar sesiones expiradas y verificar sesión activa ─────────────
   // Prevención del ataque "doble pestaña": si ya existe una sesión IziPay
@@ -197,6 +224,7 @@ async function handleRequest(req: Request, TAG: string): Promise<Response> {
   // ── 7. Calcular deudas desde DB (REGLA 1 — AUTORIDAD ÚNICA) ─────────────
   // FIX CLAVE: .neq('is_deleted', true) incluye filas donde is_deleted IS NULL.
   // .eq('is_deleted', false) NO incluye NULL — ese era el bug del 400.
+  // FASE 3.1.1: filtro por debtStudentIds (1 o N hijos validados).
   let debtAmount   = 0;
   let txFoundCount = 0;
 
@@ -207,7 +235,7 @@ async function handleRequest(req: Request, TAG: string): Promise<Response> {
       .in("id", paid_tx_ids)
       .eq("payment_status", "pending")
       .neq("is_deleted", true)        // NULL-safe: incluye is_deleted IS NULL y is_deleted = false
-      .eq("student_id", studentId);
+      .in("student_id", debtStudentIds);
 
     if (txError) {
       console.error(`${TAG} Error en query de transactions:`, txError.message);
