@@ -16,7 +16,7 @@ import { YapeLogo } from '@/components/ui/YapeLogo';
 import { PlinLogo } from '@/components/ui/PlinLogo';
 import type { InvoiceClientData } from '@/components/billing/InvoiceClientModal';
 import { buildPaymentSessionBilling, getInvoiceBillingGuardError } from '@/lib/paymentSessionBilling';
-import { ensureRealDebtTransactionIds } from '@/services/ensureLunchDebtTransactions';
+import { ensureRealDebtTransactionIds, ensureRealDebtTransactionIdsByStudent } from '@/services/ensureLunchDebtTransactions';
 import {
   CreditCard,
   Building2,
@@ -100,6 +100,15 @@ interface RechargeModalProps {
   breakdownItems?: BreakdownItem[];
   /** IDs de todos los estudiantes incluidos en un pago combinado */
   combinedStudentIds?: string[];
+  /**
+   * FASE 3.4 — Deudas agrupadas por alumno (pago combinado).
+   * Permite materializar almuerzos con el student_id correcto de cada hijo.
+   */
+  combinedDebtItems?: {
+    studentId: string;
+    lunchOrderIds: string[];
+    paidTransactionIds: string[];
+  }[];
   /** Tipo de comprobante solicitado por el padre (boleta/factura) */
   invoiceType?: 'boleta' | 'factura' | null;
   /** Datos del cliente para emitir boleta/factura (mismo shape que InvoiceClientModal) */
@@ -171,6 +180,7 @@ export function RechargeModal({
   paidTransactionIds,
   breakdownItems,
   combinedStudentIds,
+  combinedDebtItems,
   invoiceType,
   invoiceClientData,
   walletAmountToUse = 0,
@@ -440,19 +450,6 @@ export function RechargeModal({
 
     const isDebtOrLunchFlow = requestType === 'debt_payment' || requestType === 'lunch_payment';
 
-    // Muralla FASE 1: pasarela / materialización asumen un solo alumno por cobro.
-    // Si llega un pago combinado multi-hijo, cortar aquí (no llamar Izipay ni RPC).
-    if (isCombinedPayment && isDebtOrLunchFlow) {
-      toast({
-        title: 'Pagá cada hijo por separado',
-        description:
-          'Por seguridad, el cobro con tarjeta aún no admite varios hijos en un solo pago. Cerrá este modal y usá el botón "Pagar" de cada hijo.',
-        variant: 'destructive',
-        duration: 8000,
-      });
-      return;
-    }
-
     // Mostrar overlay ANTES de cualquier await — el padre ve respuesta inmediata
     setIsRedirecting(true);
 
@@ -461,7 +458,24 @@ export function RechargeModal({
       let resolvedTxIds = (paidTransactionIds ?? []).filter(
         (id) => id && !id.startsWith('lunch_') && !id.startsWith('kiosk_balance_'),
       );
-      if (isDebtOrLunchFlow && Array.isArray(lunchOrderIds) && lunchOrderIds.length > 0) {
+
+      // FASE 3.4 — cobro combinado: materializar por alumno (evita LUNCH_NOT_FOUND)
+      if (
+        isDebtOrLunchFlow &&
+        isCombinedPayment &&
+        Array.isArray(combinedDebtItems) &&
+        combinedDebtItems.length > 0
+      ) {
+        const paidFromItems = combinedDebtItems.flatMap((i) => i.paidTransactionIds ?? []);
+        resolvedTxIds = await ensureRealDebtTransactionIdsByStudent({
+          parentId: user.id,
+          paidTransactionIds: [...resolvedTxIds, ...paidFromItems],
+          items: combinedDebtItems.map((i) => ({
+            studentId: i.studentId,
+            lunchOrderIds: i.lunchOrderIds ?? [],
+          })),
+        });
+      } else if (isDebtOrLunchFlow && Array.isArray(lunchOrderIds) && lunchOrderIds.length > 0) {
         resolvedTxIds = await ensureRealDebtTransactionIds({
           studentId,
           parentId: user.id,
@@ -491,12 +505,17 @@ export function RechargeModal({
       if (!accessToken) throw new Error('No hay sesión activa. Inicia sesión e intenta de nuevo.');
 
       const edgeFnUrl = 'https://duxqzozoahvrvqseinji.supabase.co/functions/v1/izipay-create-order';
-      const requestBody = {
+      const combinedIds = (combinedStudentIds ?? []).filter(Boolean);
+      const requestBody: Record<string, unknown> = {
         studentId:        studentId,
         paid_tx_ids:      resolvedTxIds,
         recharge_surplus: surplusToSend,
         request_type:     requestType ?? 'recharge',
       };
+      // FASE 3.1 / 3.4 — alcance multi-hijo para sumar deuda server-side
+      if (isCombinedPayment && combinedIds.length >= 2) {
+        requestBody.combined_student_ids = combinedIds;
+      }
 
       const httpResponse = await fetch(edgeFnUrl, {
         method:  'POST',
@@ -1621,6 +1640,13 @@ export function RechargeModal({
                 {showBreakdown ? 'Ocultar' : 'Ver'} desglose
               </button>
             )}
+          </div>
+        )}
+
+        {/* FASE 3.3 / 3.4 — excedente de recarga va al hijo principal */}
+        {isCombinedPayment && (rechargeCartAmount ?? 0) > 0.009 && (
+          <div className="bg-amber-50 border border-amber-200 rounded-lg px-3 py-2 text-[11px] text-amber-800 leading-snug">
+            El excedente de recarga (S/ {(rechargeCartAmount ?? 0).toFixed(2)}) se acredita al hijo principal del cobro.
           </div>
         )}
 

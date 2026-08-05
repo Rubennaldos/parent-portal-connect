@@ -33,8 +33,52 @@ export function isSyntheticLunchDebtId(rawId: string | null | undefined): boolea
 }
 
 /**
- * Materializa almuerzos virtuales en transactions.pending y devuelve UUID reales.
- * Si no hay lunch_order_ids, devuelve los paid_tx_ids ya filtrados (solo UUID).
+ * FASE 2.1 / 3.4 — Materializa deudas de varios alumnos en una sola pasada.
+ * Agrupa los lunch_order_ids por alumno y llama al RPC una vez por cada student_id.
+ * Autoridad de precio/ownership/idempotencia sigue en PostgreSQL.
+ */
+export async function ensureRealDebtTransactionIdsByStudent(params: {
+  parentId: string;
+  paidTransactionIds?: string[] | null;
+  items: { studentId: string; lunchOrderIds: string[] }[];
+}): Promise<string[]> {
+  const existingTxIds = (params.paidTransactionIds ?? []).filter(
+    (id) => id && isUuid(id) && !id.startsWith('lunch_') && !id.startsWith('kiosk_balance_'),
+  );
+
+  const materializedTxIds: string[] = [];
+
+  for (const item of params.items) {
+    if (!item.studentId || !isUuid(item.studentId)) continue;
+
+    const lunchIds = (item.lunchOrderIds ?? [])
+      .map((id) => resolveLunchOrderId(id))
+      .filter((id): id is string => Boolean(id));
+
+    if (lunchIds.length === 0) continue;
+
+    const { data, error } = await supabase.rpc('ensure_lunch_debt_transactions_for_payment', {
+      p_student_id: item.studentId,
+      p_lunch_order_ids: lunchIds,
+      p_parent_id: params.parentId,
+    });
+
+    if (error) {
+      throw new Error(error.message || 'No se pudieron preparar las deudas de almuerzo.');
+    }
+
+    const payload = data as EnsureLunchDebtResult | null;
+    const fromDb = (payload?.transaction_ids ?? []).filter((id) => isUuid(id));
+    materializedTxIds.push(...fromDb);
+  }
+
+  const merged = new Set<string>([...existingTxIds, ...materializedTxIds]);
+  return Array.from(merged);
+}
+
+/**
+ * Versión single-alumno (compatibilidad con llamadas actuales).
+ * Delega en ensureRealDebtTransactionIdsByStudent.
  */
 export async function ensureRealDebtTransactionIds(params: {
   studentId: string;
@@ -42,32 +86,14 @@ export async function ensureRealDebtTransactionIds(params: {
   paidTransactionIds?: string[] | null;
   lunchOrderIds?: string[] | null;
 }): Promise<string[]> {
-  const existingTxIds = (params.paidTransactionIds ?? []).filter(
-    (id) => id && isUuid(id) && !id.startsWith('lunch_') && !id.startsWith('kiosk_balance_'),
-  );
-
-  const lunchIds = (params.lunchOrderIds ?? [])
-    .map((id) => resolveLunchOrderId(id))
-    .filter((id): id is string => Boolean(id));
-
-  if (lunchIds.length === 0) {
-    return existingTxIds;
-  }
-
-  const { data, error } = await supabase.rpc('ensure_lunch_debt_transactions_for_payment', {
-    p_student_id: params.studentId,
-    p_lunch_order_ids: lunchIds,
-    p_parent_id: params.parentId,
+  return ensureRealDebtTransactionIdsByStudent({
+    parentId: params.parentId,
+    paidTransactionIds: params.paidTransactionIds,
+    items: [
+      {
+        studentId: params.studentId,
+        lunchOrderIds: params.lunchOrderIds ?? [],
+      },
+    ],
   });
-
-  if (error) {
-    throw new Error(error.message || 'No se pudieron preparar las deudas de almuerzo.');
-  }
-
-  const payload = data as EnsureLunchDebtResult | null;
-  const fromDb = (payload?.transaction_ids ?? []).filter((id) => isUuid(id));
-
-  // Unión estable: tickets ya reales + materializados (sin duplicar)
-  const merged = new Set<string>([...existingTxIds, ...fromDb]);
-  return Array.from(merged);
 }

@@ -193,18 +193,24 @@ Dividido en micro-pasos. **Solo se ejecuta uno a la vez.**
 
 ---
 
-### F3.4 — Frontend: re-habilitar “Pagar todo” multi-hijo
+### F3.4 — Frontend: re-habilitar “Pagar todo” multi-hijo (ESTA SUBFASE)
 
 **Qué:**
-- Quitar la muralla de Fase 1 cuando F3.1–F3.3 estén listas.
-- Enviar `student_ids[]` al crear orden.
-- Mostrar desglose por hijo antes de pagar.
+- Quitar la muralla de Fase 1 (“Pagá cada hijo por separado”) cuando hay 2+ hijos con deuda **misma sede**.
+- Mantener bloqueo de **sedes distintas** (sin cambio).
+- Pasar deudas agrupadas por alumno → materializar con `ensureRealDebtTransactionIdsByStudent` (F2.1, incluida como prerequisito).
+- Enviar `combined_student_ids` a `izipay-create-order` (F3.1).
+- Aviso UI: el excedente de recarga se acredita al **hijo principal** (F3.3 política A).
 
 **Qué NO se hace:**
-- No se vuelve a permitir cobro multi-hijo hasta que 3.1–3.3 estén probadas en Preview.
+- No toca Edge Functions (ya hechas en 3.1–3.3).
+- No toca HMAC / webhook.
+- No escribe columnas `student_ids` / `combined_contract` en DB (F2.2 opcional; evita depender de migración no aplicada).
 
-**Riesgo:** medio.  
-**Prueba:** flujo completo en Preview con 2 hijos y distintas combinaciones de deuda.
+**Prerequisito operativo:** desplegar Edge Functions 3.1–3.3 **antes** de mergear esta UI a producción.
+
+**Riesgo:** alto (padre vuelve a usar cobro conjunto). Mitigado: backend 3.1–3.3 + muralla multi-sede.  
+**Prueba:** 2 hijos misma sede → “Pagar todo” → Izipay con `server_amount` = suma de ambos; sedes distintas → sigue bloqueado.
 
 ---
 
