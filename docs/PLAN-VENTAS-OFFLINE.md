@@ -109,10 +109,10 @@ Lo mismo debe pasar con ventas que se guardaron sin internet:
 
 **Subfases:**
 
-| Paso | Qué se hace | Qué se prueba |
-|------|-------------|---------------|
-| 3.1 | Ver qué le falta al camino offline (stock, saldos, validaciones) | Lista de diferencias con venta online |
-| 3.2 | Hacer que la subida use el mismo proceso que una venta normal | Venta offline y online → mismo resultado en stock y reportes |
+| Paso | Qué se hace | Qué se prueba | Estado |
+|------|-------------|---------------|--------|
+| 3.1 | Ver qué le falta al camino offline (stock, saldos, validaciones) | Lista de diferencias con venta online | ✅ Cerrada |
+| 3.2 | Hacer que la subida use el mismo proceso que una venta normal | Venta offline y online → mismo resultado en stock y reportes | 🟡 Código — aplicar migración `fase3_2` |
 
 **Qué se evita:** Descuadres de inventario, saldos mal, reportes raros.
 

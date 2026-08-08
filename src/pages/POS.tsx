@@ -2036,18 +2036,33 @@ const POS = () => {
       cashier_id: user?.id || '',
       cashier_email: user?.email || '',
       total,
-      cart: cart.map(item => ({
-        product_id: item.product.id,
-        product_name: item.product.name,
-        quantity: item.quantity,
-        unit_price: item.product.price,
-        subtotal: item.product.price * item.quantity,
-        barcode: item.product.barcode,
-      })),
+      cart: cart.map(item => {
+        const isComboItem = item.product.id.startsWith('combo_');
+        const lineIsCustom = (item.is_custom ?? false) || isComboItem;
+        const comboRawId = isComboItem
+          ? item.product.id.replace(/^combo_/, '')
+          : undefined;
+        return {
+          product_id: item.product.id,
+          product_name: item.product.name,
+          quantity: item.quantity,
+          unit_price: item.product.price,
+          subtotal: item.product.price * item.quantity,
+          barcode: item.product.barcode,
+          is_custom: lineIsCustom,
+          ...(comboRawId
+            ? {
+                combo_id: comboRawId,
+                combo_name: item.product.name.replace(/^🎁\s*/, ''),
+              }
+            : {}),
+        };
+      }),
       payment_method: paymentMethod || undefined,
       payment_details: { source: 'pos', offline: true },
       balance_before: selectedStudent?.balance,
-      should_use_balance: selectedStudent ? (selectedStudent.balance >= total) : false,
+      // Snapshot informativo; al sync el servidor usa saldo invisible (crédito), no este flag.
+      should_use_balance: false,
       is_free_account: selectedStudent?.free_account,
       temp_ticket_code: tempTicket,
     };

@@ -250,6 +250,10 @@ export interface OfflineTransaction {
     unit_price: number;
     subtotal: number;
     barcode?: string;
+    /** Misma semántica que el carrito online (FASE 3.2 → complete_pos_sale_v2). */
+    is_custom?: boolean;
+    combo_id?: string;
+    combo_name?: string;
   }>;
   payment_method?: string;
   payment_details?: any;
