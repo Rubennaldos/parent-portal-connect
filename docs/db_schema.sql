@@ -158,7 +158,13 @@ WITH schema_reference(table_name, column_name, data_type) AS (
     ('transactions', 'billing_processing_at', 'timestamp with time zone'),
     ('transactions', 'payment_session_id', 'uuid'),
     ('transactions', 'gateway_reference_id', 'text'),
-    ('transactions', 'gateway_transaction_id', 'text')
+    ('transactions', 'gateway_transaction_id', 'text'),
+    ('pos_idempotency_keys', 'id', 'uuid'),
+    ('pos_idempotency_keys', 'school_id', 'uuid'),
+    ('pos_idempotency_keys', 'idempotency_key', 'text'),
+    ('pos_idempotency_keys', 'transaction_id', 'uuid'),
+    ('pos_idempotency_keys', 'created_at', 'timestamp with time zone'),
+    ('pos_idempotency_keys', 'source', 'text')
 )
 SELECT table_name, column_name, data_type
 FROM schema_reference
