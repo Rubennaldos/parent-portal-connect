@@ -128,14 +128,80 @@ Lo mismo debe pasar con ventas que se guardaron sin internet:
 
 **Subfases:**
 
-| Paso | Qué se hace | Qué se prueba |
-|------|-------------|---------------|
-| 4.1 | Diseñar qué ve la cajera (mensajes) | Mensajes claros en papel o mock |
-| 4.2 | Implementar esos mensajes en pantalla | La cajera entiende sin llamar a soporte |
+| Paso | Qué se hace | Qué se prueba | Estado |
+|------|-------------|---------------|--------|
+| 4.1 | Diseñar qué ve la cajera (mensajes) | Mensajes claros en papel o mock | ✅ Diseño abajo (sin código) |
+| 4.2 | Implementar esos mensajes en pantalla | La cajera entiende sin llamar a soporte | Pendiente — requiere “dale” |
 
 **Qué se evita:** Errores humanos por nervios o confusión.
 
 **Puede ir después de las 3 primeras. No es crítica.**
+
+---
+
+#### FASE 4.1 — Catálogo de mensajes (diseño aprobado para 4.2)
+
+**Reglas del diseño (sin optimismo):**
+- Una frase corta + una acción clara (“qué hacer ahora”).
+- No jerga: nada de “sync”, “RPC”, “idempotencia”, “cola IndexedDB”.
+- No pedir que recargue la página ni que cobre de nuevo.
+- Si falló al subir: decir **por qué** en humano y **qué hacer** (abrir caja, avisar admin, etc.).
+- El ticket temporal `OFF-…` no es el ticket final; al subir bien aparece el ticket real.
+
+**Hoy (huecos reales):** el banner dice “SIN CONEXIÓN / pendiente / sincronizando” y toasts genéricos. No explica: “no cobres de nuevo”, “abrí caja”, “stock insuficiente al subir”, “ya estaba subida”.
+
+---
+
+##### A) Banner permanente (arriba del POS)
+
+| Situación | Color | Texto principal | Texto de apoyo / botón |
+|-----------|-------|-----------------|------------------------|
+| Sin internet | Rojo | **Sin internet — las ventas se guardan en este equipo** | Seguí cobrando. Cuando vuelva internet se suben solas. |
+| Subiendo | Azul | **Subiendo ventas guardadas…** | No toques “Sincronizar” otra vez. No cobres de nuevo. |
+| Hay pendientes + hay internet | Ámbar | **Hay N venta(s) guardadas por subir** | Botón: **Subir ahora** |
+| Todo al día (sin pendientes) | — | *(sin banner)* | — |
+
+##### B) Al cobrar sin internet (toast / aviso)
+
+| Situación | Título | Mensaje |
+|-----------|--------|---------|
+| Venta guardada OK | **Venta guardada en el equipo** | Ticket temporal: `OFF-…`. Producto entregado. Se subirá sola al volver internet. **No cobres otra vez.** |
+
+##### C) Al terminar la subida (éxito)
+
+| Situación | Título | Mensaje |
+|-----------|--------|---------|
+| Todas OK | **Listo — N venta(s) subidas** | Ya están en el sistema (stock, reportes y caja). |
+| Algunas OK + algunas fallaron | **Subieron N — fallaron M** | Revisá el detalle abajo. Las que fallaron **siguen pendientes**; no cobres de nuevo. |
+| Ya estaban (candado) | *(cuenta como OK, sin drama)* | No mostrar “error”; el sistema evita duplicado. |
+
+##### D) Fallos al subir (mensaje humano + acción)
+
+| Causa técnica (para nosotros) | Qué ve la cajera | Qué debe hacer |
+|-------------------------------|------------------|----------------|
+| `NO_OPEN_SESSION` | **Abrí la caja de hoy** para poder subir las ventas guardadas. | Abrir caja en esta sede → tocar **Subir ahora**. |
+| `INSUFFICIENT_STOCK` | **No hay stock suficiente** para una venta guardada. | No cobres de nuevo. Avisá a administración / logística. |
+| `SPENDING_LIMIT` | **Tope del alumno** bloqueó una venta al subir. | No cobres de nuevo. Avisá a administración. |
+| `KIOSK_DISABLED` / `STUDENT_INACTIVE` | **El alumno está bloqueado** en el sistema. | No cobres de nuevo. Avisá a administración. |
+| `STUDENT_NOT_FOUND` / producto inválido | **Datos incompletos** en una venta guardada. | Avisá a soporte con el ticket temporal `OFF-…`. |
+| Sin conexión al intentar subir | **Todavía no hay internet.** | Esperá; se subirán solas cuando vuelva. |
+| Ya hay una subida en curso | **Ya se están subiendo.** | Esperá un momento. |
+| Error desconocido | **No se pudo subir una venta.** | Anotá el ticket `OFF-…` y avisá a soporte. **No cobres de nuevo.** |
+
+##### E) Lo que NUNCA debe decir la pantalla
+
+- “Error genérico / falló sync”
+- “Recargá la página”
+- “Volvé a cobrar”
+- “Reintentá la venta” (si ya se entregó el producto)
+
+##### F) Fuera de alcance de 4.2 (honestidad)
+
+- No se rediseña todo el POS.
+- No se inventa un historial nuevo de tickets offline (salvo mostrar N pendientes + errores cortos en toast/banner).
+- El monto del ticket temporal puede diferir del ticket final si cambió el precio en catálogo (SSOT servidor) — si hace falta un aviso fino, se puede agregar en 4.2 como nota corta: *“El monto final lo confirma el sistema al subir.”*
+
+**Entregable 4.1:** este catálogo. **Sin código hasta “dale” de 4.2.**
 
 ---
 
