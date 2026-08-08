@@ -352,7 +352,7 @@ export async function getMeta(key: string): Promise<any | null> {
 // ═══════════════════════════════════════════════════════════════════
 
 import { supabase } from './supabase';
-import { calcBillingFlags } from './billingUtils';
+import { applyOfflineQueuedSale } from '@/features/pos/services/offlineSyncService';
 
 /**
  * Precarga todos los datos necesarios para el POS offline.
@@ -416,8 +416,10 @@ export async function preloadPOSData(schoolId: string): Promise<{
 }
 
 /**
- * Sincroniza las transacciones pendientes de la cola offline con Supabase.
- * Retorna el número de transacciones sincronizadas exitosamente.
+ * Sincroniza la cola offline vía apply_offline_queued_sale (FASE 1.2).
+ *
+ * Idempotencia: el mismo offline_id no puede crear dos ventas en servidor.
+ * applied y duplicate_rejected se consideran OK para limpiar la cola local.
  */
 export async function syncOfflineTransactions(): Promise<{
   synced: number;
@@ -437,125 +439,37 @@ export async function syncOfflineTransactions(): Promise<{
     try {
       await updateOfflineTransaction(offlineTx.offline_id, { status: 'syncing' });
 
-      // 1. Generar ticket code real
-      let ticketCode = offlineTx.temp_ticket_code;
-      try {
-        const { data: realTicket } = await supabase.rpc('get_next_ticket_number', {
-          p_user_id: offlineTx.cashier_id,
-        });
-        if (realTicket) ticketCode = realTicket;
-      } catch {
-        // Si falla, mantener el temporal
+      const result = await applyOfflineQueuedSale(offlineTx);
+
+      if (result.status === 'applied') {
+        await updateOfflineTransaction(offlineTx.offline_id, { status: 'synced' });
+        synced++;
+        console.log(
+          `✅ TX offline sincronizada: ${offlineTx.temp_ticket_code} → ${result.ticketCode}`
+        );
+        continue;
       }
 
-      // 2. Si es alumno y descontaba saldo, verificar saldo fresco
-      let newBalance = offlineTx.balance_before ?? 0;
-      let shouldUseBalance = offlineTx.should_use_balance ?? false;
-
-      if (offlineTx.client_mode === 'student' && offlineTx.student_id) {
-        const { data: freshStudent } = await supabase
-          .from('students')
-          .select('balance, free_account')
-          .eq('id', offlineTx.student_id)
-          .single();
-
-        if (freshStudent) {
-          const currentBalance = freshStudent.balance ?? 0;
-          shouldUseBalance = currentBalance >= offlineTx.total;
-          newBalance = shouldUseBalance ? currentBalance - offlineTx.total : currentBalance;
-        }
+      if (result.status === 'duplicate_rejected') {
+        // Ya está en BD: no se vuelve a cobrar. Se limpia de la cola local.
+        await updateOfflineTransaction(offlineTx.offline_id, { status: 'synced' });
+        synced++;
+        console.log(
+          `♻️ TX offline ya existía (candado): ${offlineTx.temp_ticket_code} → ${result.transactionId ?? 'sin tx'}`
+        );
+        continue;
       }
 
-      // 3. Crear transacción en Supabase
-      const txData: any = {
-        type: 'purchase',
-        amount: -offlineTx.total,
-        created_by: offlineTx.cashier_id,
-        ticket_code: ticketCode,
-        school_id: offlineTx.school_id || null,
-        metadata: {
-          ...offlineTx.payment_details,
-          source: 'pos',
-          synced_from_offline: true,
-          offline_id: offlineTx.offline_id,
-          offline_created_at: offlineTx.created_at,
-        },
-      };
-
-      if (offlineTx.client_mode === 'student' && offlineTx.student_id) {
-        txData.student_id = offlineTx.student_id;
-        txData.balance_after = newBalance;
-        txData.payment_status = shouldUseBalance ? 'paid' : 'pending';
-        txData.payment_method = shouldUseBalance ? 'saldo' : null;
-        txData.description = shouldUseBalance
-          ? `Compra POS (Saldo) - S/ ${offlineTx.total.toFixed(2)} [OFFLINE]`
-          : `Compra POS (Deuda) - S/ ${offlineTx.total.toFixed(2)} [OFFLINE]`;
-      } else if (offlineTx.client_mode === 'teacher' && offlineTx.teacher_id) {
-        txData.teacher_id = offlineTx.teacher_id;
-        txData.student_id = null;
-        txData.balance_after = 0;
-        txData.payment_status = 'pending';
-        txData.description = `Compra Profesor - S/ ${offlineTx.total.toFixed(2)} [OFFLINE]`;
-      } else {
-        txData.student_id = null;
-        txData.balance_after = 0;
-        txData.payment_status = 'paid';
-        txData.payment_method = offlineTx.payment_method || 'efectivo';
-        txData.description = `Venta Genérica POS - S/ ${offlineTx.total.toFixed(2)} [OFFLINE]`;
-      }
-
-      // Billing flags: usa el document_type guardado offline o 'ticket' por defecto
-      const offlineDocType = (offlineTx as any).document_type ?? 'ticket';
-      Object.assign(txData, calcBillingFlags(offlineDocType, txData.payment_method));
-
-      const { data: transaction, error: txError } = await supabase
-        .from('transactions')
-        .insert(txData)
-        .select()
-        .single();
-
-      if (txError) throw txError;
-
-      // 4. Crear items
-      const items = offlineTx.cart.map(item => ({
-        transaction_id: transaction.id,
-        product_id: item.product_id,
-        product_name: item.product_name,
-        quantity: item.quantity,
-        unit_price: item.unit_price,
-        subtotal: item.subtotal,
-      }));
-
-      await supabase.from('transaction_items').insert(items);
-
-      // 5. Registrar en sales
-      await supabase.from('sales').insert({
-        transaction_id: transaction.id,
-        student_id: offlineTx.student_id || null,
-        school_id: offlineTx.school_id || null,
-        cashier_id: offlineTx.cashier_id,
-        total: offlineTx.total,
-        subtotal: offlineTx.total,
-        discount: 0,
-        payment_method: txData.payment_method || 'efectivo',
-        items: offlineTx.cart,
-      });
-
-      // 6. Actualizar saldo ATÓMICAMENTE si corresponde
-      if (offlineTx.client_mode === 'student' && offlineTx.student_id && shouldUseBalance) {
-        await supabase.rpc('adjust_student_balance', {
-          p_student_id: offlineTx.student_id,
-          p_amount: -offlineTx.total,
-        });
-      }
-
-      // 7. Marcar como sincronizada
-      await updateOfflineTransaction(offlineTx.offline_id, { status: 'synced' });
-      synced++;
-      console.log(`✅ TX offline sincronizada: ${offlineTx.temp_ticket_code} → ${ticketCode}`);
-    } catch (err: any) {
       failed++;
-      const errMsg = err?.message || 'Error desconocido';
+      errors.push(`${offlineTx.temp_ticket_code}: ${result.message}`);
+      await updateOfflineTransaction(offlineTx.offline_id, {
+        status: 'error',
+        error_message: result.message,
+      });
+      console.error(`❌ Error sincronizando TX offline ${offlineTx.temp_ticket_code}:`, result.message);
+    } catch (err: unknown) {
+      failed++;
+      const errMsg = err instanceof Error ? err.message : 'Error desconocido';
       errors.push(`${offlineTx.temp_ticket_code}: ${errMsg}`);
       await updateOfflineTransaction(offlineTx.offline_id, {
         status: 'error',
@@ -565,7 +479,6 @@ export async function syncOfflineTransactions(): Promise<{
     }
   }
 
-  // Limpiar las sincronizadas
   await clearSyncedTransactions();
 
   console.log(`🔄 Sincronización completada: ${synced} OK, ${failed} fallidas`);

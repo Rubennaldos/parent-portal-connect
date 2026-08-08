@@ -61,6 +61,8 @@ Lo mismo debe pasar con ventas que se guardaron sin internet:
 
 **Se aprueba antes de pasar a FASE 1.**
 
+**Estado:** Cerrada (diagnóstico código 2026-08-08).
+
 ---
 
 ### FASE 1 — Candado anti-duplicado en el servidor
@@ -69,10 +71,10 @@ Lo mismo debe pasar con ventas que se guardaron sin internet:
 
 **Subfases:**
 
-| Paso | Qué se hace | Qué se prueba |
-|------|-------------|---------------|
-| 1.1 | Crear el candado en la base de datos: guardar el ID único de cada venta offline | El ID existe y se guarda |
-| 1.2 | El servidor rechaza la misma venta si ese ID ya existe | Subir la misma venta dos veces → la segunda se rechaza |
+| Paso | Qué se hace | Qué se prueba | Estado |
+|------|-------------|---------------|--------|
+| 1.1 | Crear el candado en la base de datos: guardar el ID único de cada venta offline | El ID existe y se guarda | ✅ Aplicado (`pos_idempotency_keys.source` + claim/bind) |
+| 1.2 | El servidor rechaza la misma venta si ese ID ya existe | Subir la misma venta dos veces → la segunda se rechaza | 🟡 Código listo — aplicar migración `apply_offline_queued_sale` |
 
 **Qué se evita:** Que una venta offline se duplique al subir.
 
