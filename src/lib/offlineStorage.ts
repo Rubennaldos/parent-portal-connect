@@ -416,16 +416,26 @@ export async function preloadPOSData(schoolId: string): Promise<{
 }
 
 /**
- * Sincroniza la cola offline vía apply_offline_queued_sale (FASE 1.2).
- *
- * Idempotencia: el mismo offline_id no puede crear dos ventas en servidor.
- * applied y duplicate_rejected se consideran OK para limpiar la cola local.
+ * Resultado de sync de cola offline.
+ * coalesced=true → esta llamada no corrió una segunda sync; esperó la que ya iba.
  */
-export async function syncOfflineTransactions(): Promise<{
+export type SyncOfflineResult = {
   synced: number;
   failed: number;
   errors: string[];
-}> {
+  coalesced?: boolean;
+};
+
+/** Nombre estable del candado entre pestañas (Web Locks API). */
+const OFFLINE_SYNC_LOCK_NAME = 'limacafe28-pos-offline-sync';
+
+/** Candado misma pestaña: una sola Promise en vuelo. */
+let offlineSyncInFlight: Promise<SyncOfflineResult> | null = null;
+
+/**
+ * Cuerpo real de la sync (sin mutex). Solo lo llama el wrapper exclusivo.
+ */
+async function executeOfflineSyncBody(): Promise<SyncOfflineResult> {
   const pending = await getPendingOfflineTransactions();
   if (pending.length === 0) return { synced: 0, failed: 0, errors: [] };
 
@@ -451,7 +461,6 @@ export async function syncOfflineTransactions(): Promise<{
       }
 
       if (result.status === 'duplicate_rejected') {
-        // Ya está en BD: no se vuelve a cobrar. Se limpia de la cola local.
         await updateOfflineTransaction(offlineTx.offline_id, { status: 'synced' });
         synced++;
         console.log(
@@ -483,4 +492,44 @@ export async function syncOfflineTransactions(): Promise<{
 
   console.log(`🔄 Sincronización completada: ${synced} OK, ${failed} fallidas`);
   return { synced, failed, errors };
+}
+
+/**
+ * Ejecuta el cuerpo bajo Web Lock (entre pestañas) si el navegador lo soporta.
+ */
+async function executeOfflineSyncExclusive(): Promise<SyncOfflineResult> {
+  const locks = typeof navigator !== 'undefined' ? navigator.locks : undefined;
+  if (locks && typeof locks.request === 'function') {
+    return locks.request(OFFLINE_SYNC_LOCK_NAME, { mode: 'exclusive' }, async () =>
+      executeOfflineSyncBody()
+    );
+  }
+  return executeOfflineSyncBody();
+}
+
+/**
+ * Sincroniza la cola offline vía apply_offline_queued_sale (FASE 1.2).
+ *
+ * FASE 2.2 — Una sola subida a la vez:
+ *  • Misma pestaña: si ya hay sync en curso, las demás esperan el mismo resultado (coalesce).
+ *  • Entre pestañas: Web Locks API (si existe) serializa la corrida.
+ *
+ * Idempotencia de dinero: sigue en el servidor (offline_id / pos_idempotency_keys).
+ */
+export async function syncOfflineTransactions(): Promise<SyncOfflineResult> {
+  if (offlineSyncInFlight) {
+    const result = await offlineSyncInFlight;
+    return { ...result, coalesced: true };
+  }
+
+  offlineSyncInFlight = executeOfflineSyncExclusive().finally(() => {
+    offlineSyncInFlight = null;
+  });
+
+  return offlineSyncInFlight;
+}
+
+/** ¿Hay una sync de cola offline en curso en esta pestaña? */
+export function isOfflineSyncInFlight(): boolean {
+  return offlineSyncInFlight !== null;
 }

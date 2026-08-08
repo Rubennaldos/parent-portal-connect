@@ -90,10 +90,10 @@ Lo mismo debe pasar con ventas que se guardaron sin internet:
 
 **Subfases:**
 
-| Paso | Qué se hace | Qué se prueba |
-|------|-------------|---------------|
-| 2.1 | Ver cómo se dispara la subida hoy (automática, manual, timer) | Se entiende quién puede dispararla |
-| 2.2 | Poner un seguro: solo una subida corre a la vez | Forzar dos subidas → solo una corre |
+| Paso | Qué se hace | Qué se prueba | Estado |
+|------|-------------|---------------|--------|
+| 2.1 | Ver cómo se dispara la subida hoy (automática, manual, timer) | Se entiende quién puede dispararla | ✅ Cerrada |
+| 2.2 | Poner un seguro: solo una subida corre a la vez | Forzar dos subidas → solo una corre | ✅ Código (mutex + Web Locks) |
 
 **Qué se evita:** Dos procesos peleando por subir lo mismo al mismo tiempo.
 

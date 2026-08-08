@@ -597,6 +597,13 @@ const POS = () => {
     preload();
   }, [userSchoolId, isOnline]);
 
+  // Ref espejo de isSyncing: el effect de auto-sync no debe apilar timers
+  // mientras ya hay una corrida (el candado real vive en syncOfflineTransactions).
+  const isSyncingRef = useRef(false);
+  useEffect(() => {
+    isSyncingRef.current = isSyncing;
+  }, [isSyncing]);
+
   // Verificar ventas pendientes de sincronizar
   useEffect(() => {
     const checkPending = async () => {
@@ -606,14 +613,21 @@ const POS = () => {
     checkPending();
   }, []);
 
-  // Sincronizar automáticamente al recuperar conexión
+  // Sincronizar automáticamente al recuperar conexión (FASE 2.2: no apilar si ya sync)
   useEffect(() => {
     if (!isOnline || offlinePendingCount === 0) return;
+    if (isSyncingRef.current) return;
 
     const autoSync = async () => {
       setIsSyncing(true);
       try {
         const result = await syncOfflineTransactions();
+        // coalesced: otra llamada ya hizo el trabajo — no spamear toasts
+        if (result.coalesced) {
+          const remaining = await getPendingOfflineTransactions();
+          setOfflinePendingCount(remaining.length);
+          return;
+        }
         if (result.synced > 0) {
           toast({
             title: `✅ ${result.synced} venta(s) sincronizada(s)`,
@@ -641,10 +655,17 @@ const POS = () => {
     // Esperar 3 segundos para que la conexión se estabilice
     const timer = setTimeout(autoSync, 3000);
     return () => clearTimeout(timer);
-  }, [isOnline, offlinePendingCount]);
+  }, [isOnline, offlinePendingCount, toast]);
 
   // Sincronización manual
   const handleManualSync = useCallback(async () => {
+    if (isSyncingRef.current) {
+      toast({
+        title: 'Sincronización en curso',
+        description: 'Ya hay una subida de ventas offline en marcha. Esperá un momento.',
+      });
+      return;
+    }
     const reallyOnline = await checkConnection();
     if (!reallyOnline) {
       toast({
@@ -657,6 +678,15 @@ const POS = () => {
     setIsSyncing(true);
     try {
       const result = await syncOfflineTransactions();
+      if (result.coalesced) {
+        const remaining = await getPendingOfflineTransactions();
+        setOfflinePendingCount(remaining.length);
+        toast({
+          title: 'Sincronización en curso',
+          description: 'Se unió a la subida que ya estaba corriendo.',
+        });
+        return;
+      }
       toast({
         title: result.synced > 0 ? `✅ ${result.synced} sincronizada(s)` : 'No hay ventas pendientes',
         description: result.failed > 0 ? `${result.failed} con error` : undefined,
