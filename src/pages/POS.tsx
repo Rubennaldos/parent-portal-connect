@@ -109,6 +109,13 @@ import {
   syncOfflineTransactions,
   type OfflineTransaction,
 } from '@/lib/offlineStorage';
+import {
+  OFFLINE_BANNER,
+  toastVentaGuardadaOffline,
+  toastSyncEnCurso,
+  toastSinInternetAlSubir,
+  toastsAfterOfflineSync,
+} from '@/features/pos/offlineCashierMessages';
 
 /**
  * Sesión v2 abierta para la sede hoy — SSOT vía RPC (contrato DB).
@@ -613,7 +620,7 @@ const POS = () => {
     checkPending();
   }, []);
 
-  // Sincronizar automáticamente al recuperar conexión (FASE 2.2: no apilar si ya sync)
+  // Sincronizar automáticamente al recuperar conexión (FASE 2.2 + mensajes 4.2)
   useEffect(() => {
     if (!isOnline || offlinePendingCount === 0) return;
     if (isSyncingRef.current) return;
@@ -622,25 +629,12 @@ const POS = () => {
       setIsSyncing(true);
       try {
         const result = await syncOfflineTransactions();
-        // coalesced: otra llamada ya hizo el trabajo — no spamear toasts
-        if (result.coalesced) {
-          const remaining = await getPendingOfflineTransactions();
-          setOfflinePendingCount(remaining.length);
-          return;
-        }
-        if (result.synced > 0) {
+        for (const t of toastsAfterOfflineSync(result)) {
           toast({
-            title: `✅ ${result.synced} venta(s) sincronizada(s)`,
-            description: result.failed > 0 ? `${result.failed} fallaron — revisa el historial` : 'Todas las ventas offline se subieron correctamente',
-            duration: 5000,
-          });
-        }
-        if (result.failed > 0) {
-          toast({
-            variant: 'destructive',
-            title: `❌ ${result.failed} venta(s) no se pudieron sincronizar`,
-            description: result.errors.join(', '),
-            duration: 8000,
+            title: t.title,
+            description: t.description,
+            variant: t.variant,
+            duration: t.duration,
           });
         }
         const remaining = await getPendingOfflineTransactions();
@@ -660,37 +654,27 @@ const POS = () => {
   // Sincronización manual
   const handleManualSync = useCallback(async () => {
     if (isSyncingRef.current) {
-      toast({
-        title: 'Sincronización en curso',
-        description: 'Ya hay una subida de ventas offline en marcha. Esperá un momento.',
-      });
+      const t = toastSyncEnCurso();
+      toast({ title: t.title, description: t.description });
       return;
     }
     const reallyOnline = await checkConnection();
     if (!reallyOnline) {
-      toast({
-        variant: 'destructive',
-        title: 'Sin conexión',
-        description: 'Aún no hay internet. Las ventas se sincronizarán automáticamente cuando vuelva.',
-      });
+      const t = toastSinInternetAlSubir();
+      toast({ title: t.title, description: t.description, variant: t.variant });
       return;
     }
     setIsSyncing(true);
     try {
       const result = await syncOfflineTransactions();
-      if (result.coalesced) {
-        const remaining = await getPendingOfflineTransactions();
-        setOfflinePendingCount(remaining.length);
+      for (const t of toastsAfterOfflineSync(result)) {
         toast({
-          title: 'Sincronización en curso',
-          description: 'Se unió a la subida que ya estaba corriendo.',
+          title: t.title,
+          description: t.description,
+          variant: t.variant,
+          duration: t.duration,
         });
-        return;
       }
-      toast({
-        title: result.synced > 0 ? `✅ ${result.synced} sincronizada(s)` : 'No hay ventas pendientes',
-        description: result.failed > 0 ? `${result.failed} con error` : undefined,
-      });
       const remaining = await getPendingOfflineTransactions();
       setOfflinePendingCount(remaining.length);
     } finally {
@@ -2071,10 +2055,11 @@ const POS = () => {
     const pending = await getPendingOfflineTransactions();
     setOfflinePendingCount(pending.length);
 
+    const savedToast = toastVentaGuardadaOffline(tempTicket);
     toast({
-      title: '📤 Venta guardada offline',
-      description: `Ticket temporal: ${tempTicket}. Se sincronizará al volver internet.`,
-      duration: 5000,
+      title: savedToast.title,
+      description: savedToast.description,
+      duration: savedToast.duration,
     });
 
     // Imprimir ticket aunque estemos offline
@@ -2638,44 +2623,53 @@ const POS = () => {
         </div>
       </header>
 
-      {/* ── Banner de estado de conexión ─────────────────────────── */}
+      {/* ── Banner offline / subida (FASE 4.2 — textos del catálogo) ── */}
       {(!isOnline || offlinePendingCount > 0 || isSyncing) && (
         <div className={cn(
-          "px-3 py-2 flex items-center justify-between text-sm print:hidden",
+          "px-3 py-2 flex items-center justify-between gap-3 text-sm print:hidden",
           !isOnline 
             ? "bg-red-600 text-white" 
             : isSyncing 
               ? "bg-blue-600 text-white"
               : "bg-amber-500 text-white"
         )}>
-          <div className="flex items-center gap-2">
+          <div className="flex items-start gap-2 min-w-0">
             {!isOnline ? (
               <>
-                <WifiOff className="h-4 w-4 animate-pulse" />
-                <span className="font-medium">
-                  SIN CONEXIÓN — Las ventas se guardan localmente
-                  {offlineDataReady && ' (datos offline listos ✓)'}
-                </span>
+                <WifiOff className="h-4 w-4 animate-pulse shrink-0 mt-0.5" />
+                <div className="min-w-0">
+                  <div className="font-medium">{OFFLINE_BANNER.offline.title}</div>
+                  <div className="text-xs opacity-90">
+                    {OFFLINE_BANNER.offline.support}
+                    {offlineDataReady ? ' Datos del kiosco listos.' : ''}
+                  </div>
+                </div>
               </>
             ) : isSyncing ? (
               <>
-                <RefreshCw className="h-4 w-4 animate-spin" />
-                <span className="font-medium">Sincronizando ventas offline...</span>
+                <RefreshCw className="h-4 w-4 animate-spin shrink-0 mt-0.5" />
+                <div className="min-w-0">
+                  <div className="font-medium">{OFFLINE_BANNER.syncing.title}</div>
+                  <div className="text-xs opacity-90">{OFFLINE_BANNER.syncing.support}</div>
+                </div>
               </>
             ) : (
               <>
-                <Upload className="h-4 w-4" />
-                <span className="font-medium">{offlinePendingCount} venta(s) pendiente(s) de sincronizar</span>
+                <Upload className="h-4 w-4 shrink-0 mt-0.5" />
+                <div className="min-w-0">
+                  <div className="font-medium">{OFFLINE_BANNER.pending(offlinePendingCount).title}</div>
+                  <div className="text-xs opacity-90">{OFFLINE_BANNER.pending(offlinePendingCount).support}</div>
+                </div>
               </>
             )}
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 shrink-0">
             {isOnline && offlinePendingCount > 0 && !isSyncing && (
               <button
                 onClick={handleManualSync}
                 className="bg-white/20 hover:bg-white/30 px-3 py-1 rounded-md text-xs font-semibold transition-colors"
               >
-                Sincronizar ahora
+                {OFFLINE_BANNER.pending(offlinePendingCount).button}
               </button>
             )}
             {isOnline && (

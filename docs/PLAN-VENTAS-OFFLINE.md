@@ -130,8 +130,8 @@ Lo mismo debe pasar con ventas que se guardaron sin internet:
 
 | Paso | Qué se hace | Qué se prueba | Estado |
 |------|-------------|---------------|--------|
-| 4.1 | Diseñar qué ve la cajera (mensajes) | Mensajes claros en papel o mock | ✅ Diseño abajo (sin código) |
-| 4.2 | Implementar esos mensajes en pantalla | La cajera entiende sin llamar a soporte | Pendiente — requiere “dale” |
+| 4.1 | Diseñar qué ve la cajera (mensajes) | Mensajes claros en papel o mock | ✅ Diseño en este doc |
+| 4.2 | Implementar esos mensajes en pantalla | La cajera entiende sin llamar a soporte | ✅ Código (`offlineCashierMessages` + POS) |
 
 **Qué se evita:** Errores humanos por nervios o confusión.
 
